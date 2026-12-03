@@ -194,7 +194,7 @@ fun SegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .clickable(role = Role.Tab) { onSelect(index) },
+                        .clickable(interactionSource = null, indication = null, role = Role.Tab) { onSelect(index) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
