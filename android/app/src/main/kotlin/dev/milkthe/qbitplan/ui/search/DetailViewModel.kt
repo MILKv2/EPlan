@@ -9,7 +9,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.milkthe.qbitplan.core.model.DaySubstitutions
 import dev.milkthe.qbitplan.core.model.Timetable
 import dev.milkthe.qbitplan.core.schedule.DayPlanner
-import dev.milkthe.qbitplan.core.schedule.PlannedLesson
 import dev.milkthe.qbitplan.core.schedule.nearestSchoolDay
 import dev.milkthe.qbitplan.core.schedule.periodAt
 import dev.milkthe.qbitplan.core.schedule.schoolWeekOf
@@ -22,11 +21,13 @@ import dev.milkthe.qbitplan.ui.common.LessonItemMapper
 import dev.milkthe.qbitplan.ui.common.dayOfWeekText
 import dev.milkthe.qbitplan.ui.navigation.DetailRoute
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -81,7 +82,7 @@ class DetailViewModel @Inject constructor(
         prefs.teacherFullName.takeIf { kind == DetailKind.TEACHER && prefs.teacherId == route.id }
     }.distinctUntilChanged()
 
-    val header: StateFlow<DetailHeader> = combine(repository.timetable, ownFullName, roomPlanToday()) { tt, fullName, roomToday ->
+    val header: StateFlow<DetailHeader> = combine(repository.timetable, ownFullName, roomNow()) { tt, fullName, roomNow ->
         tt ?: return@combine DetailHeader()
         val timetable = tt.value
         when (kind) {
@@ -108,7 +109,7 @@ class DetailViewModel @Inject constructor(
                 val room = timetable.classrooms[route.id] ?: return@combine DetailHeader()
                 DetailHeader(
                     title = room.short,
-                    roomNow = roomToday?.let { roomNow(timetable, it, room.short, LessonItemMapper(timetable)) },
+                    roomNow = roomNow,
                     related = timetable.lessonsForClassroom(room.id).flatMap { it.classIds }.distinct()
                         .mapNotNull { timetable.classes[it] }.sortedBy { it.short }
                         .map { Related(DetailKind.CLASS, it.id, it.short) },
@@ -146,18 +147,28 @@ class DetailViewModel @Inject constructor(
         DetailKind.ROOM -> timetable.classrooms[route.id]?.let { mapper.map(planner.forClassroom(it.id, date, subs), showClasses = true) }
     }.orEmpty()
 
-    /** Today's plan of the room for the "now" subtitle; `null` for other kinds or on a weekend. */
-    private fun roomPlanToday(): Flow<List<PlannedLesson>?> {
+    /** What the room is used for now, kept current while the screen is open; `null` for other kinds, when free or on a weekend. */
+    private fun roomNow(): Flow<RoomNow?> {
         if (kind != DetailKind.ROOM || today !in dates) return flowOf(null)
-        return combine(repository.timetable, repository.substitutions(today)) { tt, subs ->
-            tt?.value?.let { timetable -> timetable.classrooms[route.id]?.let { DayPlanner(timetable).forClassroom(it.id, today, subs?.value) } }
+        val minutes = flow {
+            while (true) {
+                emit(LocalTime.now(clock))
+                delay(60_000)
+            }
         }
-    }
-
-    private fun roomNow(tt: Timetable, plan: List<PlannedLesson>, short: String, mapper: LessonItemMapper): RoomNow? {
-        val period = periodAt(tt.periods, LocalTime.now(clock)) ?: return null
-        val lesson = plan.firstOrNull { period in it.periods && it.status.takesPlace && it.classroom?.new?.split(", ")?.contains(short) == true }
-            ?: return null
-        return RoomNow(lesson.classNames.joinToString(", "), mapper.subjectName(lesson.subject.new))
+        // Planned once per data change; the minute ticks only look up the period.
+        val plan = combine(repository.timetable, repository.substitutions(today)) { tt, subs ->
+            val timetable = tt?.value ?: return@combine null
+            val room = timetable.classrooms[route.id] ?: return@combine null
+            Triple(timetable, room.short, DayPlanner(timetable).forClassroom(room.id, today, subs?.value))
+        }
+        return combine(plan, minutes) { roomPlan, now ->
+            val (timetable, short, lessons) = roomPlan ?: return@combine null
+            val period = periodAt(timetable.periods, now) ?: return@combine null
+            val lesson = lessons.firstOrNull {
+                period in it.periods && it.status.takesPlace && it.classroom?.new?.split(", ")?.contains(short) == true
+            } ?: return@combine null
+            RoomNow(lesson.classNames.joinToString(", "), LessonItemMapper(timetable).subjectName(lesson.subject.new))
+        }.distinctUntilChanged()
     }
 }

@@ -4,13 +4,16 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.milkthe.qbitplan.core.model.Period
 import dev.milkthe.qbitplan.core.model.Timetable
 import dev.milkthe.qbitplan.core.schedule.BellState
 import dev.milkthe.qbitplan.core.schedule.DayPlanner
 import dev.milkthe.qbitplan.core.schedule.bellStateAt
-import dev.milkthe.qbitplan.core.schedule.nearestSchoolDay
+import dev.milkthe.qbitplan.core.schedule.isSchoolDay
+import dev.milkthe.qbitplan.core.schedule.nextSchoolDay
 import dev.milkthe.qbitplan.data.SchoolRepository
 import dev.milkthe.qbitplan.data.SyncManager
+import dev.milkthe.qbitplan.data.prefs.UserMode
 import dev.milkthe.qbitplan.data.prefs.UserPreferencesRepository
 import dev.milkthe.qbitplan.ui.common.PolishLocale
 import dev.milkthe.qbitplan.ui.common.byFrequency
@@ -24,12 +27,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import java.time.Clock
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import javax.inject.Inject
 
@@ -62,7 +68,25 @@ data class FreeRoomsState(
     val end: LocalTime? = null,
     val free: List<RoomTile> = emptyList(),
     val busy: List<RoomTile> = emptyList(),
+    /** `null` while the rooms are for today; else the school day they are for (after school, at the weekend). */
+    val laterDay: LocalDate? = null,
 )
+
+/** Where "now" lands in the free-rooms view: [period] of [date]; [isNow] is false once today's lessons are over. */
+data class FreeRoomsSlot(val date: LocalDate, val period: Int?, val isNow: Boolean)
+
+/** The running (or next) lesson today; after school and at the weekend, the first lesson of the next school day. */
+fun freeRoomsSlot(periods: List<Period>, now: LocalDateTime): FreeRoomsSlot {
+    val today = now.toLocalDate()
+    if (today.isSchoolDay()) {
+        when (val state = bellStateAt(periods, now.toLocalTime())) {
+            is BellState.DuringLesson -> return FreeRoomsSlot(today, state.period.number, isNow = true)
+            is BellState.Break -> return FreeRoomsSlot(today, state.next.number, isNow = true)
+            BellState.AfterSchool -> Unit
+        }
+    }
+    return FreeRoomsSlot(nextSchoolDay(today), periods.minByOrNull { it.start }?.number, isNow = false)
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -82,10 +106,8 @@ class SearchViewModel @Inject constructor(
     /** `null` = the lesson running now (or the next one). */
     private val pickedPeriod = MutableStateFlow<Int?>(null)
 
-    val date: LocalDate = nearestSchoolDay(LocalDate.now(clock))
-
     private val index: Flow<SearchIndex> = combine(repository.timetable, preferences.preferences) { tt, prefs ->
-        tt?.value?.let { buildIndex(it, prefs.classId) } ?: SearchIndex()
+        tt?.value?.let { buildIndex(it, prefs.classId.takeIf { prefs.mode == UserMode.STUDENT }) } ?: SearchIndex()
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val results: StateFlow<SearchIndex> = combine(index, queryState) { idx, q ->
@@ -97,39 +119,36 @@ class SearchViewModel @Inject constructor(
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchIndex())
 
-    private val minuteTicks: Flow<LocalTime> = flow {
+    private val minuteTicks: Flow<LocalDateTime> = flow {
         while (true) {
-            emit(LocalTime.now(clock))
+            emit(LocalDateTime.now(clock))
             delay(60_000)
         }
     }
 
-    val freeRooms: StateFlow<FreeRoomsState> = combine(
-        repository.timetable, repository.substitutions(date), pickedPeriod, minuteTicks,
-    ) { tt, subs, picked, now ->
-        val timetable = tt?.value ?: return@combine FreeRoomsState(loading = false)
-        val current = when (val state = bellStateAt(timetable.periods, now)) {
-            is BellState.DuringLesson -> state.period.number
-            is BellState.Break -> state.next.number
-            BellState.AfterSchool -> timetable.periods.firstOrNull()?.number
-        }
-        val period = picked ?: current ?: return@combine FreeRoomsState(loading = false)
-        val occupancy = DayPlanner(timetable).classroomOccupancy(date, period, subs?.value)
-        FreeRoomsState(
-            loading = false,
-            pickedLesson = picked != null,
-            lessons = timetable.periods.map { it.number },
-            period = period,
-            start = timetable.period(period)?.start,
-            end = timetable.period(period)?.end,
-            free = occupancy.filter { it.isFree }.map { RoomTile(it.room.short, null, false) },
-            busy = occupancy.filterNot { it.isFree }.map { RoomTile(it.room.short, it.classNames.joinToString(", ").ifEmpty { null }, it.unavailable) },
-        )
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FreeRoomsState())
+    private val freeRoomsSlot: Flow<FreeRoomsSlot?> = combine(repository.timetable, minuteTicks) { tt, now ->
+        tt?.value?.let { freeRoomsSlot(it.periods, now) }
+    }.distinctUntilChanged().onEach { slot -> slot?.let { sync.ensureSubstitutions(it.date) } }
 
-    init {
-        sync.ensureSubstitutions(date)
-    }
+    val freeRooms: StateFlow<FreeRoomsState> = freeRoomsSlot.flatMapLatest { slot ->
+        if (slot == null) return@flatMapLatest flowOf(FreeRoomsState(loading = false))
+        combine(repository.timetable, repository.substitutions(slot.date), pickedPeriod) { tt, subs, picked ->
+            val timetable = tt?.value ?: return@combine FreeRoomsState(loading = false)
+            val period = picked ?: slot.period ?: return@combine FreeRoomsState(loading = false)
+            val occupancy = DayPlanner(timetable).classroomOccupancy(slot.date, period, subs?.value)
+            FreeRoomsState(
+                loading = false,
+                pickedLesson = picked != null,
+                lessons = timetable.periods.map { it.number },
+                period = period,
+                start = timetable.period(period)?.start,
+                end = timetable.period(period)?.end,
+                free = occupancy.filter { it.isFree }.map { RoomTile(it.room.short, null, false) },
+                busy = occupancy.filterNot { it.isFree }.map { RoomTile(it.room.short, it.classNames.joinToString(", ").ifEmpty { null }, it.unavailable) },
+                laterDay = slot.date.takeUnless { slot.isNow },
+            )
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FreeRoomsState())
 
     fun selectTab(value: SearchTab) {
         tabState.value = value

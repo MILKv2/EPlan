@@ -55,6 +55,7 @@ import dev.milkthe.qbitplan.ui.common.LoadingBox
 import dev.milkthe.qbitplan.ui.common.SearchField
 import dev.milkthe.qbitplan.ui.common.SectionLabel
 import dev.milkthe.qbitplan.ui.common.SegmentedControl
+import dev.milkthe.qbitplan.ui.common.shortText
 import dev.milkthe.qbitplan.ui.common.surface
 import dev.milkthe.qbitplan.ui.common.text
 import dev.milkthe.qbitplan.ui.theme.QbitTheme
@@ -219,7 +220,8 @@ private fun FreeRooms(vm: SearchViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.Schedule, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
                 val time = listOfNotNull(state.start?.text(), state.end?.text()).joinToString("–")
-                val info = stringResource(R.string.free_info, state.period ?: 0, time) + if (state.pickedLesson) "" else " · " + stringResource(R.string.free_now_suffix)
+                val day = state.laterDay?.shortText() ?: if (state.pickedLesson) null else stringResource(R.string.free_now_suffix)
+                val info = stringResource(R.string.free_info, state.period ?: 0, time) + day?.let { " · $it" }.orEmpty()
                 Text(info, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
             }
         }
