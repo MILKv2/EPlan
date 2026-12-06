@@ -26,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -54,6 +55,8 @@ class NotificationAlertsTest {
         val repo = SchoolRepository(api, InMemoryResponseCache(), clock, scope)
         val prefs = UserPreferencesRepository(PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "test.preferences_pb") })
         repo.refresh(substitutionDates = listOf(tuesday))
+        // The pushes come a while after the app downloaded the day, so that copy is what they change.
+        clock.advance(Duration.ofMinutes(15))
         prefs.setNotificationsEnabled(true)
         prefs.setStudent("-210", "1at", GroupSelection(setOf("2. Grupa")))
         notifier = ChangeNotifier(repo, prefs, NotificationAlerts(app, clock), clock)

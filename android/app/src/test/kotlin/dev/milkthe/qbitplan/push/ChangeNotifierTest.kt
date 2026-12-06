@@ -19,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -70,6 +71,32 @@ class ChangeNotifierTest {
         // The day is cached now; the same push again says nothing.
         notifier.onDayChanged(tuesday)
         assertEquals(1, alerts.shown.size)
+    }
+
+    @Test
+    fun `a change the app already downloaded before the push still gets a notification`() = runBlocking {
+        prefs.setStudent("-210", "1at", GroupSelection(setOf("2. Grupa")))
+        // The app was opened between the change and the (delayed) push.
+        repo.refreshSubstitutions(tuesday)
+        notifier.onDayChanged(tuesday)
+        assertEquals(listOf(4, 5, 9), alerts.shown.single().second.map { it.lesson.periods.first })
+
+        // Opening the app again doesn't make a later change look old.
+        api.editSubstitutions = { it.replace("Anna Grzebień", "Dorota Dziadosz") }
+        repo.refreshSubstitutions(tuesday)
+        notifier.onDayChanged(tuesday)
+        assertEquals("Dorota Dziadosz", alerts.shown.last().second.single().lesson.who)
+    }
+
+    @Test
+    fun `a push about a day downloaded well before it names only what changed since`() = runBlocking {
+        prefs.setStudent("-210", "1at", GroupSelection(setOf("2. Grupa")))
+        repo.refreshSubstitutions(tuesday)
+        clock.advance(Duration.ofMinutes(30))
+        api.editSubstitutions = { it.replace("Anna Grzebień", "Dorota Dziadosz") }
+        notifier.onDayChanged(tuesday)
+        val change = alerts.shown.single().second.single()
+        assertEquals(4, change.lesson.periods.first)
     }
 
     @Test

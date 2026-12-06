@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,7 +38,7 @@ interface ChangeAlerts {
 /**
  * Handles a push that [date]'s substitutions changed for the user's class or teacher topic:
  * fetches the day and tells what changed in their own plan (their groups only), by comparing
- * the plan built from the cached day with the plan built from the fresh one.
+ * the plan built from the day as last notified with the plan built from the fresh one.
  */
 @Singleton
 class ChangeNotifier @Inject constructor(
@@ -45,14 +47,18 @@ class ChangeNotifier @Inject constructor(
     private val alerts: ChangeAlerts,
     private val clock: Clock,
 ) {
-    suspend fun onDayChanged(date: LocalDate) {
+    /** [sentAt]: when the worker sent the push; it may arrive much later while the phone sleeps. */
+    suspend fun onDayChanged(date: LocalDate, sentAt: Instant = clock.instant()) {
         val prefs = preferences.preferences.first()
         if (!prefs.notificationsEnabled) return
         if (prefs.quietWeekends && !LocalDate.now(clock).isSchoolDay()) return
         val timetable = repository.timetable.first()?.value ?: return alerts.showUnspecified(date)
         val profile = prefs.resolve(timetable) ?: return
 
-        val before = repository.cachedSubstitutions(date)?.value
+        // The day as last notified; else the copy the screens keep, if it predates the change being
+        // published; else nothing, so the whole day's changes are news.
+        val before = repository.notifiedSubstitutions(date)
+            ?: repository.cachedSubstitutions(date)?.takeIf { it.fetchedAt.isBefore(sentAt.minus(DETECTION_LAG)) }?.value
         // FCM gives a high-priority message about 20 s; leave room to post the notification.
         val refreshed = withTimeoutOrNull(FETCH_TIMEOUT_MS) { repository.refreshSubstitutions(date) }
         if (refreshed != RefreshResult.Success) return alerts.showUnspecified(date)
@@ -75,10 +81,14 @@ class ChangeNotifier @Inject constructor(
             (changedLessons(old, new).items().map { LessonChange(it) } + droppedLessons(old, new).items().map { LessonChange(it, dropped = true) })
                 .sortedBy { it.lesson.periods.first }
         }
+        repository.markNotified(date)
         if (changes.isNotEmpty()) alerts.show(date, changes)
     }
 
     private companion object {
         const val FETCH_TIMEOUT_MS = 12_000L
+
+        /** The worker checks every 5 minutes, so a change can be published up to this long before its push. */
+        val DETECTION_LAG: Duration = Duration.ofMinutes(10)
     }
 }
