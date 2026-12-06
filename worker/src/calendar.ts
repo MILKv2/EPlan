@@ -17,10 +17,11 @@ function addDays(date: string, days: number): string {
 }
 
 /**
- * Today (if a school day) and the following school days, [count] in total. A day enters the
- * window two school days ahead, before the school usually publishes its substitutions.
+ * Today (if a school day) and the following school days, [count] in total. A day's first sighting
+ * is stored without notifying, so it has to come before the school publishes anything for it:
+ * substitutions often go up several days ahead, even at the weekend, hence a school week.
  */
-export function watchedDates(now: Date, count = 3): string[] {
+export function watchedDates(now: Date, count = 5): string[] {
   const dates: string[] = [];
   for (let date = warsawDate(now); dates.length < count; date = addDays(date, 1)) {
     if (isSchoolDay(date)) dates.push(date);

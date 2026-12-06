@@ -4,7 +4,7 @@ import { clearTokenCache } from '../src/fcm.ts';
 import { run, stateExpiration, type Env, type KVNamespace } from '../src/index.ts';
 import { fixtureJson, substitutionsHtml, testAccount } from './helpers.ts';
 
-const NOW = new Date('2026-11-24T08:00:00Z'); // watches 11-24, 11-25, 11-26
+const NOW = new Date('2026-11-24T08:00:00Z'); // watches 11-24 to 11-27 and 11-30
 const quiet = { log() {}, error() {} };
 
 class MemoryKV implements KVNamespace {
@@ -50,12 +50,12 @@ test('the first sighting of a day is stored without notifying', async () => {
   const net = fakeNetwork();
   await run(env, { now: NOW, fetchImpl: net.fetchImpl, log: quiet });
   assert.equal(net.sends.length, 0);
-  assert.deepEqual([...env.STATE.values.keys()].sort(), ['subst:2026-11-24', 'subst:2026-11-25', 'subst:2026-11-26', 'timetable']);
+  assert.deepEqual([...env.STATE.values.keys()].sort(), ['subst:2026-11-24', 'subst:2026-11-25', 'subst:2026-11-26', 'subst:2026-11-27', 'subst:2026-11-30', 'timetable']);
   assert.equal(env.STATE.expirations.get('subst:2026-11-24'), Date.parse('2026-11-26T00:00:00Z') / 1000);
 });
 
 test('a day is kept while watched and dropped a day after it ends', () => {
-  // Friday 2026-11-27 watches Fri, Mon and Tue; Tuesday's key must outlive Tuesday in Warsaw.
+  // Friday 2026-11-27 watches Fri to Thu; Tuesday's key must outlive Tuesday in Warsaw.
   const tuesdayEndsInWarsaw = Date.parse('2026-12-01T23:00:00Z') / 1000;
   assert.ok(stateExpiration('2026-12-01') > tuesdayEndsInWarsaw);
   assert.ok(stateExpiration('2026-12-01') - tuesdayEndsInWarsaw <= 24 * 60 * 60 + 3600);
