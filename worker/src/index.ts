@@ -24,7 +24,7 @@ export interface Env {
 type Log = Pick<Console, 'log' | 'error'>;
 type Notify = (topics: string[], date: string) => Promise<void>;
 
-// Free plan: 50 subrequests per run. 3 fetches + 1 token + the timetable check (1 fetch, 1 send)
+// Free plan: 50 subrequests per run. 5 fetches + 1 token + the timetable check (1 fetch, 1 send)
 // leave room for this many sends; topics beyond it keep their old fingerprint and go out on the next run.
 const MAX_SENDS_PER_RUN = 40;
 
@@ -147,8 +147,8 @@ async function checkDay(env: Env, date: string, sendsLeft: number, notify: Notif
 
 /**
  * Unix seconds when a day's fingerprints may go: a day after it ends. A fixed point rather than a
- * TTL, because the key is written only on change and a day can sit in the window for up to 5
- * calendar days (Friday → Tuesday); a TTL could drop it mid-window and swallow the next change.
+ * TTL, because the key is written only on change and a day can sit in the window for up to 7
+ * calendar days (Saturday → Friday); a TTL could drop it mid-window and swallow the next change.
  */
 export function stateExpiration(date: string): number {
   return Date.parse(`${date}T00:00:00Z`) / 1000 + 2 * 24 * 60 * 60;
