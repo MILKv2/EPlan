@@ -5,6 +5,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.runBlocking
+import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import javax.inject.Inject
@@ -30,7 +31,10 @@ class QbitMessagingService : FirebaseMessagingService() {
             Log.w(TAG, "Push with a bad date: $data", e)
             return
         }
-        runBlocking { if (timetable) timetableNotifier.onNewTimetable(date) else notifier.onDayChanged(date) }
+        runBlocking {
+            if (timetable) timetableNotifier.onNewTimetable(date)
+            else notifier.onDayChanged(date, message.sentTime.takeIf { it > 0 }?.let(Instant::ofEpochMilli) ?: Instant.now())
+        }
     }
 
     // Replaces onNewToken in firebase-messaging 26: a new registration can come without the old topics.

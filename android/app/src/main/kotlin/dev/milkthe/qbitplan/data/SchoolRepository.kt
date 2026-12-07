@@ -95,6 +95,21 @@ class SchoolRepository @Inject constructor(
         cache.get(substitutionsKey(date))?.parseOrNull { SubstitutionsParser.parse(date, it.body) }
     }
 
+    /**
+     * The day as it was when change notifications were last worked out for it, or `null` if never.
+     * Kept apart from [substitutions], which the screens refresh: comparing a push with that copy
+     * would hide changes the app happened to download before the push arrived.
+     */
+    suspend fun notifiedSubstitutions(date: LocalDate): DaySubstitutions? = withContext(Dispatchers.Default) {
+        cache.get(notifiedKey(date))?.parseOrNull { SubstitutionsParser.parse(date, it.body) }?.value
+    }
+
+    /** Records the cached day as the one notifications were worked out for. */
+    suspend fun markNotified(date: LocalDate) {
+        val current = cache.get(substitutionsKey(date)) ?: return
+        cache.put(current.copy(key = notifiedKey(date)))
+    }
+
     /** Versions are fetched on every refresh, so this is the last successful refresh. */
     val lastRefresh: Flow<Instant?> = cache.observe(KEY_VERSIONS).map { it?.fetchedAt }
 
@@ -136,6 +151,7 @@ class SchoolRepository @Inject constructor(
 
                 val oldest = LocalDate.now(clock).minusDays(SUBSTITUTIONS_KEEP_DAYS)
                 cache.deleteWithPrefixBelow(SUBSTITUTIONS_PREFIX, substitutionsKey(oldest))
+                cache.deleteWithPrefixBelow(NOTIFIED_PREFIX, notifiedKey(oldest))
             }
         }
 
@@ -190,6 +206,9 @@ class SchoolRepository @Inject constructor(
 
         /** ISO date in the key, so string comparison = date comparison (used for pruning). */
         fun substitutionsKey(date: LocalDate) = "$SUBSTITUTIONS_PREFIX$date"
+
+        const val NOTIFIED_PREFIX = "notified:"
+        fun notifiedKey(date: LocalDate) = "$NOTIFIED_PREFIX$date"
 
         /** Re-download even without a version change: the school may edit a version in place. */
         val TIMETABLE_MAX_AGE: Duration = Duration.ofHours(12)
